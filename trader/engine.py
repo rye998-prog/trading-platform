@@ -3,8 +3,8 @@ import threading
 import time
 import uuid
 
-from .broker import FINISHED, OrderRejected
-from .strategy import signal
+from .broker import FINISHED, OrderRejected, OrderUnsure
+from .strategy import SLOW, signal
 
 LOST_ORDER_SECONDS = 120
 # How long to wait after the broker refuses an order. Exits retry sooner.
@@ -57,7 +57,9 @@ class Engine:
                 self.store.run("UPDATE orders SET status=?, filled=?, price=?, note=? WHERE id=?",
                                state, filled, price, status, o["id"])
             elif time.time() - o["created"] > LOST_ORDER_SECONDS:
-                self.store.run("UPDATE orders SET status='lost', note='never reached broker' WHERE id=?", o["id"])
+                # A note means the broker reported an error, so this counts as a refusal.
+                self.store.run("UPDATE orders SET status=?, note=? WHERE id=?", "failed" if o["note"] else "lost",
+                               o["note"] or "never reached broker", o["id"])
 
     def _order(self, symbol, side, qty, reason):
         order_id = f"bot-{uuid.uuid4()}"
@@ -66,6 +68,8 @@ class Engine:
                        order_id, symbol, side, qty, reason, time.time())
         try:
             self.broker.submit(order_id, symbol, side, qty)
+        except OrderUnsure as e:  # stays open until _reconcile finds out
+            self.store.run("UPDATE orders SET note=? WHERE id=?", str(e) or "unknown error", order_id)
         except OrderRejected as e:
             self.store.run("UPDATE orders SET status='failed', note=? WHERE id=?", str(e), order_id)
 
@@ -110,7 +114,9 @@ class Engine:
             self.store.set("limit_hit", "1")
             self.liquidate(f"Loss limit reached ({cfg.max_loss_pct:g}% of budget)")
 
-        signals = {s: signal(c) for s, c in self.broker.closes(sorted({*cfg.symbols, *positions})).items()}
+        closes = self.broker.closes(sorted({*cfg.symbols, *positions}))
+        signals = {s: signal(c) for s, c in closes.items()}
+        warnings += [f"{s}: not enough price history to follow its trend." for s, c in closes.items() if len(c) < SLOW]
         held = self.broker.holdings() if positions else {}
         unsellable = set()
         for s, (qty, cost) in positions.items():
@@ -155,7 +161,10 @@ class Engine:
                     or self.store.get(f"wait:{s}") or self._busy(s, "buy")):
                 continue
             dollars = min(cfg.budget * cfg.position_pct / 100, room * 0.99)
-            qty = math.floor(dollars / prices[s] * 10000) / 10000
+            lots = self.broker.lots
+            qty = math.floor(dollars / prices[s] * lots) / lots
+            if lots == 1 and prices[s] > cfg.budget * cfg.position_pct / 100:
+                warnings.append(f"{s}: one share costs more than the bot may spend per stock. Raise BUDGET to trade it.")
             if dollars < 5 or qty <= 0:
                 continue
             self._order(s, "buy", qty, "uptrend")

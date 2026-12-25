@@ -33,6 +33,21 @@ ones in `trader/`, so change both together.
 3. **Paper** (`MODE=paper`): real prices, fake money. Leave it running for a few months.
 4. **Live** (`MODE=live`): real money. Needs live keys and `LIVE_CONFIRM` in `.env`.
 
+## Use moomoo for paper trading
+
+moomoo has no keys to paste. A free moomoo program called OpenD logs in, and the bot talks to it.
+
+1. Install [OpenD](https://open.moomoo.com/) on this computer, open it and log in with your moomoo account.
+   Keep the port at 11111. Don't unlock trading: paper orders don't need it.
+2. Run `.venv/bin/pip install -r requirements-moomoo.txt`.
+3. Copy `.env.example` to `.env`, then set `MODE=paper`, `BROKER=moomoo` and `BUDGET=20000`.
+4. Run `.venv/bin/python -m trader`. Keep OpenD open while the bot runs.
+
+- It is paper only. The bot refuses `MODE=live` with moomoo.
+- It buys whole shares only, so the budget share per stock must cover at least one share.
+- US prices may need a quote subscription from moomoo, and price history is limited per account.
+- `python -m trader backtest` also works with moomoo.
+
 ## How it decides
 
 - **Buy** when the 20-day average price is above the 50-day average, unless the stock just spiked.

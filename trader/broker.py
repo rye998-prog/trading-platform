@@ -1,6 +1,7 @@
 """Brokers share one interface: market_open, cash, holdings, prices, closes,
 submit and order. order() returns (status, filled_qty, avg_price), or None if
-the broker has never heard of that order id."""
+the broker has never heard of that order id. lots is how finely one share can be
+split: 10000 allows 0.0001 of a share, 1 means whole shares only."""
 import random
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -14,9 +15,14 @@ class OrderRejected(Exception):
     pass
 
 
+class OrderUnsure(Exception):
+    """The broker reported an error, but the order may still have gone through."""
+
+
 class ReplayBroker:
     """Fake money over a list of daily closes. Signals only see earlier days."""
 
+    lots = 10000
     SLIPPAGE = 0.0005  # each trade is filled 0.05% worse than the quoted price
 
     def __init__(self, series, cash, start=60):
@@ -83,6 +89,8 @@ class SimBroker(ReplayBroker):
 
 
 class AlpacaBroker:
+    lots = 10000
+
     def __init__(self, key, secret, live=False, transport=None):
         headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
         host = "api" if live else "paper-api"

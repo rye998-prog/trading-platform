@@ -1,17 +1,25 @@
 """python -m trader            run the bot and dashboard
-python -m trader backtest   replay about 5 years of real prices (needs Alpaca keys)"""
+python -m trader backtest   replay about 5 years of real prices (needs Alpaca keys or moomoo)"""
 import sys
 
 from dotenv import load_dotenv
 
+from . import moomoo
 from .broker import AlpacaBroker, ReplayBroker, SimBroker
 from .config import load
 from .engine import Engine
 from .store import Store
 
 
-def backtest(cfg, series):
+def account(cfg):
+    if cfg.broker == "moomoo":
+        return moomoo.connect(cfg.opend_port)
+    return AlpacaBroker(cfg.key, cfg.secret, live=cfg.mode == "live")
+
+
+def backtest(cfg, series, lots=10000):
     broker = ReplayBroker(series, cfg.budget)
+    broker.lots = lots
     engine = Engine(cfg, broker, Store())
     first = broker.prices(cfg.symbols)
     worst = peak = 0.0
@@ -34,13 +42,14 @@ def main():
     try:
         cfg = load()
         if sys.argv[1:] == ["backtest"]:
-            if not (cfg.key and cfg.secret):
+            if cfg.broker == "alpaca" and not (cfg.key and cfg.secret):
                 raise ValueError("Backtesting needs ALPACA_KEY and ALPACA_SECRET in .env")
-            bars = AlpacaBroker(cfg.key, cfg.secret).history(cfg.symbols, 5 * 365)
+            source = account(cfg)
+            bars = source.history(cfg.symbols, 5 * 365)
             days = sorted(set.intersection(*(set(b) for b in bars.values())))
             if len(days) < 100:
                 raise ValueError("Not enough shared price history for these SYMBOLS")
-            r = backtest(cfg, {s: [b[d] for d in days] for s, b in bars.items()})
+            r = backtest(cfg, {s: [b[d] for d in days] for s, b in bars.items()}, source.lots)
             print(f"{r['days']} trading days on a ${cfg.budget:,.0f} budget, {r['trades']} trades")
             print(f"Bot profit:             ${r['profit']:,.2f}")
             print(f"Just buying and holding: ${r['buy_and_hold']:,.2f}")
@@ -56,8 +65,9 @@ def main():
             broker, store, seconds = SimBroker(cfg.symbols, cfg.budget), Store(), 1
             before_tick = broker.advance
         else:
-            broker = AlpacaBroker(cfg.key, cfg.secret, live=cfg.mode == "live")
-            store, seconds, before_tick = Store(f"data/{cfg.mode}.db"), 60, lambda: None
+            broker = account(cfg)
+            name = cfg.mode if cfg.broker == "alpaca" else f"{cfg.broker}-{cfg.mode}"
+            store, seconds, before_tick = Store(f"data/{name}.db"), 60, lambda: None
     except (ValueError, RuntimeError) as e:
         sys.exit(str(e))
 

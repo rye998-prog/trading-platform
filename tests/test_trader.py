@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from trader.broker import AlpacaBroker, ReplayBroker, SimBroker
 from trader.config import Config, load
 from trader.engine import LOST_ORDER_SECONDS, Engine
+from trader.moomoo import MoomooBroker, connect
 from trader.store import Store
 from trader.strategy import signal
 from trader.web import create_app, reserve_port
@@ -294,6 +295,135 @@ def test_alpaca_full_cycle_against_fake_server():
     assert orders(e) == [("buy", "uptrend", "done")]
     assert e.store.book()[0]["A"][0] == pytest.approx(1.6666)
     assert hosts == {"paper-api.alpaca.markets", "data.alpaca.markets"}
+
+
+class Table(list):
+    """Stands in for the pandas tables moomoo returns."""
+    def to_dict(self, _):
+        return list(self)
+
+
+class FakeMoomoo:
+    """Both halves of moomoo: quotes and trading. Fills every order at 120."""
+
+    def __init__(self):
+        self.orders, self.error, self.state, self.echo = [], None, "AFTERNOON", True
+        self.kline_calls = 0
+
+    def get_acc_list(self):
+        def acc(i, env, kind, markets):
+            return {"acc_id": i, "trd_env": env, "sim_acc_type": kind, "trdmarket_auth": markets, "acc_status": "ACTIVE"}
+        return 0, Table([acc(1, "REAL", "N/A", ["US"]), acc(2, "SIMULATE", "STOCK", ["HK"]),
+                         acc(3, "SIMULATE", "OPTION", ["US"]), acc(4, "SIMULATE", "STOCK_AND_OPTION", ["US"])])
+
+    def get_global_state(self):
+        return 0, {"market_us": self.state, "qot_logined": True, "trd_logined": True}
+
+    def get_market_snapshot(self, codes):
+        if "US.BAD" in codes:
+            return -1, "unknown stock"
+        return 0, Table({"code": c, "last_price": 120.0, "suspension": False} for c in codes)
+
+    def request_history_kline(self, code, start, end, max_count):
+        self.kline_calls += 1
+        if code == "US.BAD":
+            return -1, "unknown stock", None
+        first = time.time() - 100 * 86400
+        return 0, Table({"time_key": time.strftime("%Y-%m-%d 00:00:00", time.gmtime(first + i * 86400)), "close": c}
+                        for i, c in enumerate(UP[:98])), None
+
+    def paper(self, trd_env, acc_id):
+        assert (trd_env, acc_id) == ("SIMULATE", 4)
+
+    def accinfo_query(self, refresh_cache, currency, **account):
+        self.paper(**account)
+        return 0, Table([{"cash": 1e6, "currency": "USD"}])
+
+    def position_list_query(self, refresh_cache, **account):
+        self.paper(**account)
+        held = {}
+        for o in self.orders:
+            held[o["code"]] = held.get(o["code"], 0) + o["dealt_qty"] * (1 if o["side"] == "BUY" else -1)
+        return 0, Table({"code": c, "qty": q, "position_side": "LONG"} for c, q in held.items())
+
+    def place_order(self, price, qty, code, trd_side, order_type, time_in_force, remark, trd_env, acc_id):
+        self.paper(trd_env, acc_id)
+        if self.error == "refused":
+            return -1, "refused"
+        o = {"order_id": len(self.orders) + 1, "code": code, "side": trd_side, "dealt_qty": qty,
+             "remark": remark if self.echo else "", "order_status": "FILLED_ALL", "dealt_avg_price": 120.0}
+        self.orders.append(o)
+        return (-1, "timeout") if self.error == "timeout" else (0, Table([o]))
+
+    def order_list_query(self, refresh_cache, **account):
+        self.paper(**account)
+        return 0, Table(self.orders)
+
+    def history_order_list_query(self, **account):
+        self.paper(**account)
+        return 0, Table()
+
+
+def moomoo_engine(budget=1000, symbols=("A",)):
+    fake = FakeMoomoo()
+    return Engine(Config(symbols=symbols, budget=budget), MoomooBroker(fake, fake), Store()), fake
+
+
+def test_moomoo_full_cycle_in_whole_shares():
+    e, fake = moomoo_engine()
+    e.tick(); e.tick()
+    assert orders(e) == [("buy", "uptrend", "done")]
+    assert e.store.book()[0]["A"] == (1, 120)  # $200 buys one share at $120
+    assert fake.kline_calls == 1
+    e.liquidate(); e.tick(); e.tick()
+    assert e.store.book()[0] == {} and e.state == "paused"
+
+
+def test_moomoo_finds_orders_without_our_label():
+    e, fake = moomoo_engine()
+    fake.echo = False
+    e.tick(); e.tick()
+    assert orders(e) == [("buy", "uptrend", "done")]
+
+
+def test_moomoo_timeout_that_filled_is_not_repeated():
+    e, fake = moomoo_engine()
+    fake.error = "timeout"
+    e.tick(); e.tick()
+    assert orders(e) == [("buy", "uptrend", "done")] and len(fake.orders) == 1
+
+
+def test_moomoo_refusal_waits_before_retrying():
+    e, fake = moomoo_engine()
+    fake.error = "refused"
+    e.tick(); age_orders(e, LOST_ORDER_SECONDS + 1); e.tick(); e.tick()
+    assert orders(e) == [("buy", "uptrend", "failed")]
+    assert e.status()["trades"][0]["note"] == "refused"
+
+
+def test_moomoo_warns_when_a_share_is_too_expensive():
+    e, _ = moomoo_engine(budget=500)
+    e.tick()
+    assert orders(e) == [] and "Raise BUDGET" in e.snapshot["warnings"][0]
+
+
+def test_moomoo_bad_symbol_and_closed_market():
+    e, fake = moomoo_engine(symbols=("A", "BAD"))
+    fake.state = "PRE_MARKET_BEGIN"
+    e.tick()
+    assert orders(e) == [] and e.snapshot["market_open"] is False
+    fake.state = "AFTERNOON"
+    e.tick()
+    assert orders(e) == [("buy", "uptrend", "done")]
+    assert any("BAD: not enough price history" in w for w in e.snapshot["warnings"])
+
+
+def test_moomoo_is_paper_only():
+    assert load({"MODE": "paper", "BROKER": "moomoo"}).broker == "moomoo"
+    with pytest.raises(ValueError, match="paper trading only"):
+        load({"MODE": "live", "BROKER": "moomoo", "LIVE_CONFIRM": "I_CAN_LOSE_THIS_MONEY"})
+    with pytest.raises(RuntimeError):  # not installed, or no OpenD on this port
+        connect(1)
 
 
 def test_web_controls_are_protected():
