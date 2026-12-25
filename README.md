@@ -17,6 +17,12 @@ python3 -m venv .venv
 
 On Windows, use `.venv\Scripts\` in place of `.venv/bin/`. Then open http://127.0.0.1:8000.
 
+## Try it in a browser
+
+Open `simulator/index.html` for a version with nothing to install. It uses fake money
+and random prices, and can't connect to an account. Its trading rules are a copy of the
+ones in `trader/`, so change both together.
+
 ## Move toward a real account
 
 1. **Simulation** (`MODE=sim`): made-up prices, one day per second. Shows that the

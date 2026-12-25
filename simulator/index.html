@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Trading bot simulator</title>
+<meta name="claude:search" content="A trading bot simulator that buys and sells six stocks by following trends, using fake money and random made-up prices. A person watches total profit as one very large number, pauses buying, sells everything, changes the speed, or restarts with a different budget and loss limits. Shows a profit chart against simply holding, current holdings and latest trades. Cobalt and white paper-trading dashboard.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0a0d18);--ink:light-dark(#0b0e1a,#eef1ff);--dim:light-dark(#525a73,#a3abc6);--zone:light-dark(#eef2ff,#141a30);--line:light-dark(#cdd5ee,#2a3352);--blue:light-dark(#1240e0,#7f9bff);--down:light-dark(#b3201b,#ff8f88)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,#profit{font-family:"Space Grotesk",system-ui,sans-serif;font-weight:600;margin:0}
+.band{padding:28px max(16px,calc((100vw - 1160px)/2))}
+header{background:#1240e0;color:#fff;display:flex;flex-wrap:wrap;gap:2px 24px;justify-content:space-between;align-items:baseline;padding-block:14px!important}
+h1{font-size:20px}h2{font-size:20px;margin-bottom:10px}
+.hero{text-align:center;padding-block:44px 28px}
+#profit{font-size:clamp(3.4rem,15vw,10rem);line-height:1.05;letter-spacing:-.05em;font-variant-numeric:tabular-nums}
+.loss{color:var(--down)}.dim{color:var(--dim)}p{margin:6px 0}
+#why{color:var(--down);font-weight:500}
+.row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:20px}
+button,input,select{font:inherit;color:inherit;min-height:44px;border:1px solid var(--dim);border-radius:6px;background:var(--bg);padding:8px 16px}
+button{cursor:pointer;font-weight:500}button.main{background:#1240e0;border-color:#1240e0;color:#fff}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.zone{background:var(--zone)}
+#chart{position:relative}svg{display:block;width:100%;height:260px;touch-action:pan-y}svg text{fill:var(--dim);font-size:13px}
+.key{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:8px}.key i{display:inline-block;width:22px;border-top:3px solid var(--blue);vertical-align:middle;margin-right:8px}.key .h{border-top:2px dashed var(--dim)}
+#tip{position:absolute;top:0;pointer-events:none;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font-size:14px;white-space:nowrap}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px 48px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:15px}
+th,td{text-align:right;padding:9px 0 9px 8px;border-bottom:1px solid var(--line)}th{font-weight:500;color:var(--dim)}th:first-child,td:first-child{text-align:left;padding-left:0}
+form{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:14px;align-items:end}label{font-size:15px;font-weight:500}label input{display:block;width:100%;margin-top:4px}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}form{grid-template-columns:repeat(2,minmax(0,1fr))}form button{grid-column:1/-1}table{font-size:14px}}
+</style></head><body>
+<header class="band"><h1>Trading bot simulator</h1><span>Fake money, random made-up prices</span></header>
+<section class="band hero"><div>Total simulated profit</div><div id="profit">$0.00</div>
+<p id="split" class="dim"></p><p id="state"></p><p id="why" role="status"></p>
+<div class="row"><button id="toggle" class="main">Pause buying</button><button id="sell">Sell everything</button>
+<select id="speed" aria-label="Simulation speed"><option value="0">Stop the clock</option><option value="1000">1 day a second</option><option value="200">5 days a second</option><option value="50">20 days a second</option></select></div></section>
+<section class="band zone"><h2>Is the bot beating doing nothing?</h2>
+<div class="key"><span><i></i>Bot: <b id="kb"></b></span><span><i class="h"></i>Buy all six once and hold: <b id="kh"></b></span></div>
+<div id="chart"><svg id="svg" role="img" aria-label="Simulated profit over time for the bot and for buying and holding"></svg><div id="tip" hidden></div></div></section>
+<section class="band two"><div><h2>Holding now</h2><table id="pos"></table></div><div><h2>Latest trades</h2><table id="log"></table></div></section>
+<section class="band zone"><h2>Start a new run</h2><form id="form">
+<label>Budget ($)<input id="budget" type="number" min="100" max="1000000" step="any" required></label>
+<label>Per stock (%)<input id="size" type="number" min="1" max="100" step="any" required></label>
+<label>Stop loss (%)<input id="stop" type="number" min="1" max="100" step="any" required></label>
+<label>Loss limit (%)<input id="limit" type="number" min="1" max="100" step="any" required></label>
+<button class="main">Start over</button></form></section>
+<section class="band"><h2>What the bot is doing</h2>
+<p>It buys when a stock's 20-day average price is above its 50-day average, unless the price just spiked. It sells when that trend ends or the stop loss is hit. If total losses reach the loss limit, it sells everything and pauses.</p>
+<p><b>These results say nothing about real profit.</b> The stock names are real, but every price here is random, and no strategy can guarantee a gain. This page isn't connected to any trading account.</p></section>
+<script id="engine">
+const NAMES=['SPY','QQQ','AAPL','MSFT','NVDA','AMZN'],SLIP=.0005
+const sum=a=>a.reduce((x,y)=>x+y,0)
+function signal(c){
+  if(c.length<50)return'hold'
+  const fast=sum(c.slice(-20))/20,slow=sum(c.slice(-50))/50
+  if(fast<slow)return'sell'
+  let up=0,down=0
+  for(let i=c.length-14;i<c.length;i++){const d=c[i]-c[i-1];d>0?up+=d:down-=d}
+  return fast>slow&&c.at(-1)>slow&&(up+down?100*up/(up+down):50)<75?'buy':'hold'
+}
+const profit=s=>s.realized+sum(Object.entries(s.pos).map(([n,p])=>p.q*(s.price[n]-p.c)))
+// One day. Decisions use s.past (earlier closes); trades fill at today's price.
+function trade(s){
+  const o=s.opt,held={...s.pos},was=s.realized,sig={}
+  const log=(side,n,q,p,why)=>{s.log.unshift({day:s.day,side,n,q,p,why});s.log.length=Math.min(s.log.length,12)}
+  if(s.state!='selling'&&s.base-profit(s)>=o.budget*o.limit/100&&Object.keys(held).length){s.state='selling';s.why=`Loss limit reached: ${o.limit}% of the budget. The bot sold everything.`}
+  for(const n of NAMES)if(s.past[n])sig[n]=signal(s.past[n])
+  for(const n of Object.keys(held).sort()){
+    const h=held[n],p=s.price[n],why=s.state=='selling'?'Sell all':p<=h.c*(1-o.stop/100)?'Stop loss':sig[n]=='sell'?'Trend ended':''
+    if(!why)continue
+    const f=p*(1-SLIP);s.cash+=h.q*f;s.realized+=h.q*(f-h.c);delete s.pos[n];log('Sell',n,h.q,f,why)
+    if(why=='Stop loss')s.wait[n]=1
+  }
+  for(const n in sig)if(sig[n]=='sell')delete s.wait[n]
+  if(s.state=='selling'){if(!Object.keys(held).length)s.state='paused';return}
+  let room=Math.min(o.budget+Math.min(was,0)-sum(Object.values(held).map(h=>h.q*h.c)),s.cash)
+  for(const n of NAMES){
+    if(s.state!='running'||held[n]||sig[n]!='buy'||s.wait[n])continue
+    const usd=Math.min(o.budget*o.size/100,room*.99),q=Math.floor(usd/s.price[n]*1e4)/1e4,f=s.price[n]*(1+SLIP)
+    if(usd<5||q<=0||q*f>s.cash)continue
+    s.cash-=q*f;s.pos[n]={q,c:f};log('Buy',n,q,f,'Uptrend');room-=usd
+  }
+}
+</script>
+<script>{
+const $=i=>document.getElementById(i),gauss=()=>Math.sqrt(-2*Math.log(1-Math.random()))*Math.cos(2*Math.PI*Math.random())
+const usd=n=>n.toLocaleString('en-US',{style:'currency',currency:'USD'}),plus=n=>Math.abs(n)<.005?usd(0):(n>0?'+':'')+usd(n)
+let s,timer,hover=null
+function prices(){for(const n of NAMES){const c=s.past[n];if(s.price[n]){c.push(s.price[n]);if(c.length>100)c.shift()}
+  if(Math.random()<.03)s.drift[n]=gauss()*.003
+  s.price[n]=Math.max(1,(s.price[n]||80+Math.random()*320)*(1+s.drift[n]+gauss()*.013))}}
+function day(){prices();s.day++;trade(s)
+  s.hist.push([s.day,profit(s),s.opt.budget*(sum(NAMES.map(n=>s.price[n]/s.first[n]))/NAMES.length-1)]);if(s.hist.length>750)s.hist.shift()}
+function fresh(opt,speed=1000){
+  s={opt,speed,day:0,state:'running',why:'',base:0,realized:0,cash:opt.budget,pos:{},wait:{},log:[],hist:[],price:{},past:{},drift:{}}
+  for(const n of NAMES){s.past[n]=[];s.drift[n]=0}
+  for(let i=0;i<61;i++)prices()
+  s.first={...s.price};for(let i=0;i<90;i++)day()
+}
+function table(el,head,rows,none){el.innerHTML=rows.length?`<thead><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</tbody>`:`<tbody><tr><td>${none}</td></tr></tbody>`}
+function draw(){
+  const v=$('svg'),W=v.clientWidth,H=260,L=64,R=8,T=12,B=28,d=s.hist;if(!W||!d.length)return
+  const all=d.flatMap(r=>[r[1],r[2]]);let lo=Math.min(0,...all),hi=Math.max(0,...all);if(hi-lo<1)hi=lo+1
+  const raw=(hi-lo)/4,m=10**Math.floor(Math.log10(raw)),step=[1,2,5,10].find(k=>k*m>=raw)*m;lo=Math.floor(lo/step)*step;hi=Math.ceil(hi/step)*step
+  const x=i=>L+(W-L-R)*(d.length>1?i/(d.length-1):0),y=n=>T+(H-T-B)*(hi-n)/(hi-lo),path=k=>'M'+d.map((r,i)=>x(i).toFixed(1)+','+y(r[k]).toFixed(1)).join('L')
+  let g='';for(let t=lo;t<=hi+step/2;t+=step){const z=Math.abs(t)<step/2;g+=`<line x1="${L}" x2="${W-R}" y1="${y(t)}" y2="${y(t)}" stroke="var(${z?'--dim':'--line'})"/><text x="${L-8}" y="${y(t)+4}" text-anchor="end">${(t<0&&!z?'-':'')+'$'+(z?0:Math.abs(t)).toLocaleString('en-US',{notation:'compact'})}</text>`}
+  g+=`<text x="${L}" y="${H-6}">Day ${d[0][0]}</text><text x="${W-R}" y="${H-6}" text-anchor="end">Day ${d.at(-1)[0]}</text><path d="${path(2)}" fill="none" stroke="var(--dim)" stroke-width="2" stroke-dasharray="5 4"/><path d="${path(1)}" fill="none" stroke="var(--blue)" stroke-width="2.5" stroke-linejoin="round"/>`
+  const tip=$('tip');tip.hidden=hover===null
+  if(hover!==null){const i=Math.max(0,Math.min(d.length-1,Math.round((hover-L)/(W-L-R)*(d.length-1)))),r=d[i]
+    g+=`<line x1="${x(i)}" x2="${x(i)}" y1="${T}" y2="${H-B}" stroke="var(--dim)"/><circle cx="${x(i)}" cy="${y(r[1])}" r="5" fill="var(--blue)" stroke="var(--zone)" stroke-width="2"/>`
+    tip.innerHTML=`Day ${r[0]}<br>Bot ${plus(r[1])}<br>Hold ${plus(r[2])}`;tip.style.left=Math.max(0,Math.min(W-tip.offsetWidth,x(i)+(x(i)>W/2?-tip.offsetWidth-12:12)))+'px'}
+  v.innerHTML=g
+}
+function show(){
+  const p=profit(s),h=s.hist.at(-1);$('profit').textContent=plus(p);$('profit').className=p<=-.005?'loss':''
+  $('split').textContent=`${plus(s.realized)} from finished trades, ${plus(p-s.realized)} still in the market`
+  $('state').textContent=`Day ${s.day}. `+(s.speed?{running:'Running',paused:'Paused: not buying, still watching stop losses',selling:'Selling everything'}[s.state]:'Clock stopped')
+  $('why').textContent=s.why;$('toggle').textContent=s.state=='running'?'Pause buying':'Resume buying';$('speed').value=s.speed
+  $('kb').textContent=plus(h[1]);$('kh').textContent=plus(h[2])
+  table($('pos'),['Stock','Shares','Paid','Now','Profit'],Object.entries(s.pos).sort().map(([n,o])=>[n,o.q.toFixed(2),usd(o.c),usd(s.price[n]),plus(o.q*(s.price[n]-o.c))]),'Nothing right now.')
+  table($('log'),['Day','Trade','Price','Why'],s.log.slice(0,8).map(t=>[t.day,`${t.side} ${t.n}`,usd(t.p),t.why]),'No trades yet.');draw()
+}
+function clock(){clearInterval(timer);if(s.speed)timer=setInterval(()=>{day();show()},s.speed)}
+$('toggle').onclick=()=>{if(s.state=='running')s.state='paused';else{s.base=profit(s);s.why='';s.state='running'}show()}
+$('sell').onclick=()=>{s.state='selling';s.why='You sold everything.';trade(s);trade(s);s.hist.at(-1)[1]=profit(s);show()}
+$('speed').onchange=e=>{s.speed=+e.target.value;clock();show()}
+$('form').onsubmit=e=>{e.preventDefault();fresh(Object.fromEntries(['budget','size','stop','limit'].map(k=>[k,+$(k).value])),s.speed||1000);clock();show();scrollTo(0,0)}
+$('svg').onpointermove=$('svg').onpointerdown=e=>{hover=e.clientX-$('svg').getBoundingClientRect().left;draw()}
+$('svg').onpointerleave=()=>{hover=null;draw()}
+const ro=new ResizeObserver(draw)
+function start(d){if(d?.s)s=d.s;else fresh({budget:1000,size:20,stop:5,limit:10})
+  for(const k of['budget','size','stop','limit'])$(k).value=d?.f?.[k]??s.opt[k]
+  clock();show();ro.observe($('svg'))}
+const hot=window.claude?.hot
+hot?.snapshot?.(()=>({s,f:Object.fromEntries(['budget','size','stop','limit'].map(k=>[k,$(k).value]))}))
+hot?.ready?hot.ready(start):start(hot?.data)
+}</script></body></html>
