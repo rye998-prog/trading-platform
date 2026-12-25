@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Trading bot</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f7f5,#111412);--ink:light-dark(#17201a,#edf1ee);
+--dim:light-dark(#5b665f,#98a39c);--line:light-dark(#d9ded9,#2a302c);--up:light-dark(#08733f,#4fd08a);--down:light-dark(#b3261e,#ff8a80)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+#mode{padding:10px 16px;text-align:center;font-weight:600;background:var(--line)}
+#mode.live{background:#b3261e;color:#fff}
+main{max-width:860px;margin:auto;padding:0 16px 48px}
+.hero{min-height:58vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+#profit{font-size:clamp(3.2rem,16vw,9rem);font-weight:700;line-height:1.05;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.up{color:var(--up)}.down{color:var(--down)}.dim{color:var(--dim)}
+.buttons{display:flex;gap:12px;margin-top:24px;flex-wrap:wrap;justify-content:center}
+button{font:inherit;padding:10px 18px;border:1px solid var(--dim);border-radius:8px;background:none;color:inherit;cursor:pointer}
+button:hover{background:var(--line)}
+#alert{color:var(--down);margin:0;overflow-wrap:anywhere;white-space:pre-line}
+h2{font-size:1.1rem;margin:32px 0 8px}.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{text-align:left;padding:8px 12px 8px 0;border-bottom:1px solid var(--line)}th{color:var(--dim);font-weight:500}
+</style></head><body>
+<div id="mode">Loading</div><main>
+<section class="hero"><div class="dim">Total profit</div><div id="profit">–</div>
+<div id="split" class="dim"></div><div id="state"></div><p id="alert" role="alert"></p>
+<div class="buttons"><button id="toggle">Pause buying</button><button id="sell">Sell everything</button></div></section>
+<h2>Holding now</h2><div class="scroll"><table id="positions"></table></div>
+<h2>Latest trades</h2><div class="scroll"><table id="trades"></table></div></main>
+<script>
+const $=id=>document.getElementById(id)
+const usd=n=>n.toLocaleString('en-US',{style:'currency',currency:'USD'})
+const signed=n=>(n>=0.005?'+':'')+usd(Math.abs(n)<0.005?0:n)
+const tone=n=>n>=0.005?'up':n<=-0.005?'down':''
+let last
+function table(el,head,rows,empty){
+  el.replaceChildren()
+  if(!rows.length){el.insertRow().insertCell().textContent=empty;return}
+  const h=el.createTHead().insertRow();head.forEach(t=>{const c=document.createElement('th');c.textContent=t;h.append(c)})
+  const b=el.createTBody();rows.forEach(r=>{const tr=b.insertRow();r.forEach(v=>tr.insertCell().textContent=v)})
+}
+function show(s){
+  last=s
+  $('mode').className=s.mode
+  $('mode').textContent={sim:'Simulation: fake money and made-up prices',paper:'Paper trading: fake money, real prices',live:'LIVE: real money'}[s.mode]
+  const names={running:'Running',paused:'Paused: not buying, still watching stop losses',liquidating:'Selling everything'}
+  $('state').textContent=names[s.state]+(s.ready&&!s.market_open?' (market closed)':'')
+  $('toggle').textContent=s.state==='running'?'Pause buying':'Resume'
+  const stale=s.ready&&Date.now()/1000-s.updated>180
+  $('alert').textContent=[s.why,s.error&&'Problem: '+s.error,stale&&'These numbers are out of date.',...(s.warnings||[])].filter(Boolean).join('\n')
+  if(s.ready){
+    $('profit').textContent=signed(s.profit);$('profit').className=tone(s.profit)
+    $('split').textContent=`${signed(s.realized)} from finished trades, ${signed(s.unrealized)} still in the market. Budget ${usd(s.budget)}`
+    table($('positions'),['Stock','Shares','Paid','Now','Profit'],s.positions.map(p=>[p.symbol,p.qty.toFixed(4),usd(p.cost),usd(p.price),signed(p.profit)]),'Nothing right now.')
+  }
+  table($('trades'),['Time','Action','Stock','Shares','Price','Why','Result'],s.trades.map(t=>[new Date(t.created*1000).toLocaleString(),t.side==='buy'?'Buy':'Sell',t.symbol,(t.filled||t.qty).toFixed(4),t.filled?usd(t.price):'–',t.reason,t.note||t.status]),'No trades yet.')
+}
+async function call(path,opts){
+  try{const r=await fetch(path,opts);if(!r.ok)throw 0;show(await r.json())}
+  catch{$('alert').textContent='Cannot reach the bot. Is it still running?'}
+}
+const act=a=>call('/api/'+a,{method:'POST',headers:{'X-Dashboard':'1'}})
+$('toggle').onclick=()=>act(last?.state==='running'?'pause':'resume')
+$('sell').onclick=()=>confirm('Sell everything the bot holds and pause?')&&act('liquidate')
+call('/api/status');setInterval(()=>call('/api/status'),2000)
+</script></body></html>
