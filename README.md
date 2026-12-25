@@ -48,6 +48,8 @@ It only sells shares it bought itself. Limits are set in `.env`.
 - Stop losses are checked once a minute by the bot, not held at the broker. If the bot is off,
   or a price jumps overnight, a loss can exceed the limit.
 - Profit leaves out taxes, dividends and any regulatory fees.
+- If a stock it holds has no price, its stop loss can't work. The dashboard warns you, and
+  the bot carries on with the others.
 - If a stock it holds splits, pause the bot and check that position by hand.
 - The dashboard has no password and opens only on the same computer. Don't expose it to the internet.
 

@@ -89,17 +89,23 @@ class Engine:
         self._reconcile()
         positions, _ = self.store.book()
         prices = self.broker.prices(sorted({*self.cfg.symbols, *positions}))
-        missing = [s for s in positions if s not in prices]
-        if missing:
-            raise RuntimeError(f"No price for {', '.join(missing)}")
+        for s, p in prices.items():
+            self.store.set(f"price:{s}", p)
+        # Values a stock with no current price at its last known one, else at cost.
+        marks = {s: float(self.store.get(f"price:{s}") or cost) for s, (_, cost) in positions.items()}
+        marks.update(prices)
+        warnings = [f"{s}: no current price, so its stop loss can't work and profit is an estimate."
+                    for s in positions if s not in prices]
         is_open = self.broker.market_open()
-        warnings = self._trade(prices) if is_open else []
+        if is_open:
+            warnings += self._trade(prices, marks)
         self._reconcile()
-        self._publish(prices, is_open, warnings)
+        self._publish(marks, is_open, warnings)
 
-    def _trade(self, prices):
+    def _trade(self, prices, marks):
+        """prices are current. marks also has estimates, for adding up totals only."""
         cfg, warnings = self.cfg, []
-        positions, realized, unrealized = self._profit(prices)
+        positions, realized, unrealized = self._profit(marks)
         if self.state != "liquidating" and positions and self._over_limit(realized + unrealized):
             self.store.set("limit_hit", "1")
             self.liquidate(f"Loss limit reached ({cfg.max_loss_pct:g}% of budget)")
@@ -116,7 +122,7 @@ class Engine:
                 continue
             if self.state == "liquidating":
                 reason = "sell everything"
-            elif prices[s] <= cost * (1 - cfg.stop_loss_pct / 100):
+            elif s in prices and prices[s] <= cost * (1 - cfg.stop_loss_pct / 100):
                 reason = "stop loss"
             elif signals.get(s) == "sell":
                 reason = "trend ended"
@@ -139,7 +145,7 @@ class Engine:
             return warnings
 
         spent = sum(q * c for q, c in positions.values())
-        spent += sum(o["qty"] * prices.get(o["symbol"], 0) for o in
+        spent += sum(o["qty"] * float(self.store.get(f"price:{o['symbol']}", "0")) for o in
                      self.store.run("SELECT * FROM orders WHERE status='open' AND side='buy'"))
         room = min(cfg.budget + min(realized, 0) - spent, self.broker.cash())
         for s in cfg.symbols:

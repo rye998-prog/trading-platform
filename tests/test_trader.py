@@ -181,6 +181,54 @@ def test_sell_everything_finishes_when_shares_are_missing():
     assert "A:" in e.snapshot["warnings"][0]
 
 
+def hide_price(broker, symbol):
+    real = broker.prices
+    broker.prices = lambda symbols: {s: p for s, p in real(symbols).items() if s != symbol}
+
+
+def test_missing_price_does_not_stop_other_stop_losses():
+    e, b = make({"A": UP, "B": DROP}, Config(symbols=("A", "B")))
+    e.tick(); before = e.snapshot["positions"][0]
+    b.advance(); hide_price(b, "A"); e.tick()
+    assert orders(e)[-1] == ("sell", "stop loss", "done")
+    assert set(e.store.book()[0]) == {"A"}
+    assert e.snapshot["positions"] == [before]  # valued at the last known price
+    assert e.snapshot["warnings"][0].startswith("A: no current price")
+
+
+def test_sell_everything_works_without_a_price():
+    e, b = make({"A": UP})
+    e.tick(); hide_price(b, "A")
+    e.liquidate(); e.tick(); e.tick()
+    assert e.store.book()[0] == {} and e.state == "paused"
+
+
+def test_alpaca_skips_symbols_it_refuses():
+    def handler(r):
+        asked = r.url.params["symbols"].split(",")
+        if "BAD" in asked:
+            return httpx.Response(400, json={"message": "invalid symbol: BAD"})
+        if r.url.path.endswith("/bars"):
+            return httpx.Response(200, json={"bars": {s: [{"t": "2020-01-02T05:00:00Z", "c": 5}] for s in asked}})
+        return httpx.Response(200, json={"trades": {s: {"p": 5} for s in asked}})
+    b = AlpacaBroker("k", "s", transport=httpx.MockTransport(handler))
+    assert b.prices(["A", "BAD", "C", "D"]) == {"A": 5, "C": 5, "D": 5}
+    assert b.closes(["A", "BAD", "C"]) == {"A": [5], "BAD": [], "C": [5]}
+    with pytest.raises(httpx.HTTPStatusError):
+        b.prices(["BAD"])
+
+
+def test_alpaca_outage_is_still_an_error():
+    calls = []
+    def handler(r):
+        calls.append(r)
+        return httpx.Response(500)
+    b = AlpacaBroker("k", "s", transport=httpx.MockTransport(handler))
+    with pytest.raises(httpx.HTTPStatusError):
+        b.prices(["A", "B", "C"])
+    assert len(calls) == 1
+
+
 def test_busy_port_is_refused():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0)); s.listen()

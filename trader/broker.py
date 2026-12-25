@@ -108,13 +108,40 @@ class AlpacaBroker:
     def holdings(self):
         return {p["symbol"]: float(p["qty"]) for p in self._json(self.trading.get("/v2/positions"))}
 
+    def _skip_bad(self, fetch, symbols):
+        """Alpaca refuses a whole request over one unknown symbol, such as a delisted
+        stock. Narrow it down by halves and return the rest."""
+        try:
+            return fetch(symbols)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code != 400 or len(symbols) == 1:
+                raise
+        half, out, error = len(symbols) // 2, {}, None
+        for part in (symbols[:half], symbols[half:]):
+            try:
+                out.update(self._skip_bad(fetch, part))
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code != 400:
+                    raise
+                error = e
+        if not out:
+            raise error or RuntimeError("Alpaca returned no data")
+        return out
+
     def prices(self, symbols):
+        return self._skip_bad(self._prices, list(symbols))
+
+    def _prices(self, symbols):
         body = self._json(self.data.get("/v2/stocks/trades/latest",
                                         params={"symbols": ",".join(symbols), "feed": "iex"}))
-        return {s: float(t["p"]) for s, t in body["trades"].items()}
+        return {s: float(t["p"]) for s, t in (body.get("trades") or {}).items() if t}
 
     def history(self, symbols, days):
         """{symbol: {date: close}} for completed days only."""
+        found = self._skip_bad(lambda part: self._history(part, days), list(symbols))
+        return {s: found.get(s, {}) for s in symbols}
+
+    def _history(self, symbols, days):
         today = datetime.now(ZoneInfo("America/New_York")).date()
         out = {s: {} for s in symbols}
         params = {"symbols": ",".join(symbols), "timeframe": "1Day", "adjustment": "split",
