@@ -59,12 +59,13 @@ function signal(c){
   for(let i=c.length-14;i<c.length;i++){const d=c[i]-c[i-1];d>0?up+=d:down-=d}
   return fast>slow&&c.at(-1)>slow&&(up+down?100*up/(up+down):50)<75?'buy':'hold'
 }
+const over=s=>s.base-profit(s)>=s.opt.budget*s.opt.limit/100
 const profit=s=>s.realized+sum(Object.entries(s.pos).map(([n,p])=>p.q*(s.price[n]-p.c)))
 // One day. Decisions use s.past (earlier closes); trades fill at today's price.
 function trade(s){
   const o=s.opt,held={...s.pos},was=s.realized,sig={}
   const log=(side,n,q,p,why)=>{s.log.unshift({day:s.day,side,n,q,p,why});s.log.length=Math.min(s.log.length,12)}
-  if(s.state!='selling'&&s.base-profit(s)>=o.budget*o.limit/100&&Object.keys(held).length){s.state='selling';s.why=`Loss limit reached: ${o.limit}% of the budget. The bot sold everything.`}
+  if(s.state!='selling'&&over(s)&&Object.keys(held).length){s.state='selling';s.hit=1;s.why=`Loss limit reached: ${o.limit}% of the budget. The bot sold everything.`}
   for(const n of NAMES)if(s.past[n])sig[n]=signal(s.past[n])
   for(const n of Object.keys(held).sort()){
     const h=held[n],p=s.price[n],why=s.state=='selling'?'Sell all':p<=h.c*(1-o.stop/100)?'Stop loss':sig[n]=='sell'?'Trend ended':''
@@ -122,7 +123,7 @@ function show(){
   table($('log'),['Day','Trade','Price','Why'],s.log.slice(0,8).map(t=>[t.day,`${t.side} ${t.n}`,usd(t.p),t.why]),'No trades yet.');draw()
 }
 function clock(){clearInterval(timer);if(s.speed)timer=setInterval(()=>{day();show()},s.speed)}
-$('toggle').onclick=()=>{if(s.state=='running')s.state='paused';else{s.base=profit(s);s.why='';s.state='running'}show()}
+$('toggle').onclick=()=>{if(s.state=='running')s.state='paused';else{if(s.hit||!Object.keys(s.pos).length&&over(s)){s.base=profit(s);s.hit=0}s.why='';s.state='running'}show()}
 $('sell').onclick=()=>{s.state='selling';s.why='You sold everything.';trade(s);trade(s);s.hist.at(-1)[1]=profit(s);show()}
 $('speed').onchange=e=>{s.speed=+e.target.value;clock();show()}
 $('form').onsubmit=e=>{e.preventDefault();fresh(Object.fromEntries(['budget','size','stop','limit'].map(k=>[k,+$(k).value])),s.speed||1000);clock();show();scrollTo(0,0)}

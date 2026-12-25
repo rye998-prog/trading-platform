@@ -38,6 +38,7 @@ ones in `trader/`, so change both together.
 - **Buy** when the 20-day average price is above the 50-day average, unless the stock just spiked.
 - **Sell** when the 20-day average falls below the 50-day, or the price drops 5% below cost.
 - **Stop** when losses reach 10% of the budget: it sells everything and pauses.
+  Resuming after that starts a new count. An ordinary pause and resume does not.
 
 It only sells shares it bought itself. Limits are set in `.env`.
 

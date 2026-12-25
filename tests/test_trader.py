@@ -1,4 +1,5 @@
 import json
+import socket
 import time
 
 import httpx
@@ -7,10 +8,10 @@ from fastapi.testclient import TestClient
 
 from trader.broker import AlpacaBroker, ReplayBroker, SimBroker
 from trader.config import Config, load
-from trader.engine import Engine
+from trader.engine import LOST_ORDER_SECONDS, Engine
 from trader.store import Store
 from trader.strategy import signal
-from trader.web import create_app
+from trader.web import create_app, reserve_port
 
 # Rises overall with small dips, so RSI stays below its ceiling.
 UP = [100 + i * 0.3 + (1.5 if i % 2 else 0) for i in range(100)]
@@ -85,6 +86,106 @@ def test_timeout_after_submit_does_not_duplicate():
     b.submit = real
     e.tick(); e.tick()
     assert orders(e) == [("buy", "uptrend", "done")]
+
+
+DROP = UP[:61] + [UP[60] * 0.9] * 5
+
+
+def age_orders(engine, seconds):
+    engine.store.run("UPDATE orders SET created=created-?", seconds)
+
+
+def test_sell_that_never_arrived_is_retried_promptly():
+    e, b = make({"A": DROP})
+    e.tick(); b.advance()
+    real = b.submit
+    def down(*a):
+        raise httpx.ConnectError("offline")
+    b.submit = down
+    with pytest.raises(httpx.ConnectError):
+        e.tick()
+    b.submit = real
+    e.tick()
+    assert len(orders(e)) == 2  # might still arrive, so not resent yet
+    age_orders(e, LOST_ORDER_SECONDS + 1)
+    e.tick()
+    assert [o[2] for o in orders(e)] == ["done", "lost", "done"]
+    assert e.store.book()[0] == {}
+
+
+def test_no_rebuy_when_stop_loss_reply_is_lost():
+    e, b = make({"A": DROP})
+    e.tick(); b.advance()
+    real = b.submit
+    def flaky(*a):
+        real(*a)
+        raise httpx.ReadTimeout("lost reply")
+    b.submit = flaky
+    with pytest.raises(httpx.ReadTimeout):
+        e.tick()
+    b.submit = real
+    e.tick(); e.tick()
+    assert [o[1] for o in orders(e)] == ["uptrend", "stop loss"]
+
+
+def test_order_rejected_later_is_not_resent_at_once():
+    e, b = make({"A": DROP})
+    real = b.submit
+    def reject(order_id, *a):
+        b._orders[order_id] = ("rejected", 0, 0)
+    b.submit = reject
+    e.tick(); e.tick(); e.tick()
+    assert orders(e) == [("buy", "uptrend", "failed")]
+    age_orders(e, 3601)
+    b.submit = real
+    e.tick(); b.advance()
+    b.submit = reject
+    e.tick(); e.tick()
+    assert len(orders(e)) == 3
+    age_orders(e, 301)  # exits retry sooner than buys
+    b.submit = real
+    e.tick()
+    assert orders(e)[-1] == ("sell", "stop loss", "done")
+
+
+def test_partly_filled_then_canceled_order_still_counts():
+    e, b = make({"A": UP})
+    def partial(order_id, symbol, side, qty):
+        b._orders[order_id] = ("canceled", 1, 100)
+    b.submit = partial
+    e.tick()
+    assert e.store.book()[0]["A"] == (1, 100)
+
+
+def test_pause_and_resume_keeps_the_loss_limit():
+    cfg = Config(symbols=("A",), position_pct=100, stop_loss_pct=50)
+    p = UP[60]
+    e, b = make({"A": UP[:61] + [p * 0.92, p * 0.88, p * 0.88]}, cfg)
+    e.tick(); b.advance(); e.tick()
+    e.pause(); e.resume()
+    assert e.state == "running"
+    b.advance(); e.tick()
+    assert orders(e)[-1][1] == "sell everything"
+
+
+def test_sell_everything_finishes_when_shares_are_missing():
+    e, b = make({"A": UP, "B": UP}, Config(symbols=("A", "B")))
+    e.tick()
+    b._holdings["A"] = 0.5
+    e.liquidate(); e.tick(); e.tick()
+    assert e.state == "liquidating"  # the broker's list may just be behind
+    age_orders(e, LOST_ORDER_SECONDS + 1)
+    e.tick()
+    assert e.state == "paused"
+    assert b.holdings() == {"A": 0.5, "B": pytest.approx(0)}
+    assert "A:" in e.snapshot["warnings"][0]
+
+
+def test_busy_port_is_refused():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0)); s.listen()
+        with pytest.raises(RuntimeError, match="Can't use port"):
+            reserve_port(s.getsockname()[1])
 
 
 def test_budget_and_accounting_hold_over_many_random_runs():

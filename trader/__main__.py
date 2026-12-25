@@ -50,6 +50,8 @@ def main():
             return
         if sys.argv[1:]:
             raise ValueError(__doc__)
+        from .web import create_app, reserve_port
+        sock = reserve_port(cfg.port)
         if cfg.mode == "sim":
             broker, store, seconds = SimBroker(cfg.symbols, cfg.budget), Store(), 1
             before_tick = broker.advance
@@ -60,10 +62,12 @@ def main():
         sys.exit(str(e))
 
     import uvicorn
-    from .web import create_app
     print(f"Mode: {cfg.mode.upper()}. Dashboard: http://127.0.0.1:{cfg.port}", flush=True)
-    uvicorn.run(create_app(Engine(cfg, broker, store), seconds, before_tick),
-                host="127.0.0.1", port=cfg.port, log_level="warning")
+    app = create_app(Engine(cfg, broker, store), seconds, before_tick)
+    try:
+        uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
+    except KeyboardInterrupt:  # Ctrl+C, after a clean shutdown
+        pass
 
 
 main()

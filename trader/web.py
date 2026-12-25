@@ -1,3 +1,5 @@
+import os
+import socket
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -5,6 +7,21 @@ from pathlib import Path
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+
+def reserve_port(port):
+    """Claim the dashboard's port. Do this before trading starts, so a bot that
+    can't open its dashboard never places an order."""
+    sock = socket.socket()
+    try:
+        if os.name != "nt":  # on Windows this would allow sharing a busy port
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+        sock.listen()
+    except (OSError, OverflowError) as e:
+        sock.close()
+        raise RuntimeError(f"Can't use port {port} ({e}). Set a different PORT in .env") from e
+    return sock
 
 
 def create_app(engine, seconds, before_tick=lambda: None):

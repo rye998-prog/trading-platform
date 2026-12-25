@@ -7,6 +7,8 @@ from .broker import FINISHED, OrderRejected
 from .strategy import signal
 
 LOST_ORDER_SECONDS = 120
+# How long to wait after the broker refuses an order. Exits retry sooner.
+RETRY_SECONDS = {"buy": 3600, "sell": 300}
 
 
 class Engine:
@@ -30,10 +32,19 @@ class Engine:
         self.store.set("state", "liquidating")
 
     def resume(self):
-        # The loss limit counts from here, or it would trip again at once.
-        self.store.set("loss_base", self.snapshot.get("profit", 0.0))
+        positions, realized = self.store.book()
+        profit = self.snapshot.get("profit", realized) if positions else realized
+        # After the loss limit, count from here, or it would trip again at once.
+        # An ordinary pause must not reset the count.
+        if self.store.get("limit_hit") or (not positions and self._over_limit(profit)):
+            self.store.set("loss_base", profit)
+            self.store.set("limit_hit", "")
         self.store.set("why", "")
         self.store.set("state", "running")
+
+    def _over_limit(self, profit):
+        loss = float(self.store.get("loss_base", "0")) - profit
+        return loss >= self.cfg.budget * self.cfg.max_loss_pct / 100
 
     def _reconcile(self):
         """Ask the broker what became of every unfinished order."""
@@ -41,10 +52,12 @@ class Engine:
             found = self.broker.order(o["id"])
             if found:
                 status, filled, price = found
+                # Finished without filling completely counts as failed, so it isn't resent at once.
+                state = "done" if status == "filled" else "failed" if status in FINISHED else "open"
                 self.store.run("UPDATE orders SET status=?, filled=?, price=?, note=? WHERE id=?",
-                               "done" if status in FINISHED else "open", filled, price, status, o["id"])
+                               state, filled, price, status, o["id"])
             elif time.time() - o["created"] > LOST_ORDER_SECONDS:
-                self.store.run("UPDATE orders SET status='failed', note='never reached broker' WHERE id=?", o["id"])
+                self.store.run("UPDATE orders SET status='lost', note='never reached broker' WHERE id=?", o["id"])
 
     def _order(self, symbol, side, qty, reason):
         order_id = f"bot-{uuid.uuid4()}"
@@ -57,10 +70,15 @@ class Engine:
             self.store.run("UPDATE orders SET status='failed', note=? WHERE id=?", str(e), order_id)
 
     def _busy(self, symbol, side):
-        """An order is still open, or the same one failed within the hour."""
+        """An order is still open, or the broker refused the same one recently.
+        Orders that never reached the broker (lost) can be sent again straight away."""
         return bool(self.store.run(
             "SELECT 1 FROM orders WHERE symbol=? AND (status='open' OR "
-            "(status='failed' AND side=? AND created>?))", symbol, side, time.time() - 3600))
+            "(status='failed' AND side=? AND created>?))", symbol, side, time.time() - RETRY_SECONDS[side]))
+
+    def _just_traded(self, symbol):
+        return bool(self.store.run("SELECT 1 FROM orders WHERE symbol=? AND created>?",
+                                   symbol, time.time() - LOST_ORDER_SECONDS))
 
     def _profit(self, prices):
         positions, realized = self.store.book()
@@ -82,15 +100,19 @@ class Engine:
     def _trade(self, prices):
         cfg, warnings = self.cfg, []
         positions, realized, unrealized = self._profit(prices)
-        loss = float(self.store.get("loss_base", "0")) - realized - unrealized
-        if self.state != "liquidating" and loss >= cfg.budget * cfg.max_loss_pct / 100 and positions:
+        if self.state != "liquidating" and positions and self._over_limit(realized + unrealized):
+            self.store.set("limit_hit", "1")
             self.liquidate(f"Loss limit reached ({cfg.max_loss_pct:g}% of budget)")
 
         signals = {s: signal(c) for s, c in self.broker.closes(sorted({*cfg.symbols, *positions})).items()}
         held = self.broker.holdings() if positions else {}
+        unsellable = set()
         for s, (qty, cost) in positions.items():
             if held.get(s, 0) < qty - 1e-6:
                 warnings.append(f"{s}: your account holds fewer shares than the bot bought. Not trading it.")
+                # The broker's list can lag a fresh trade, so only give up on settled ones.
+                if not self._just_traded(s):
+                    unsellable.add(s)
                 continue
             if self.state == "liquidating":
                 reason = "sell everything"
@@ -101,9 +123,9 @@ class Engine:
             else:
                 continue
             if not self._busy(s, "sell"):
-                self._order(s, "sell", qty, reason)
-                if reason == "stop loss":
+                if reason == "stop loss":  # saved first, in case sending fails
                     self.store.set(f"wait:{s}", "1")
+                self._order(s, "sell", qty, reason)
 
         # After a stop loss, wait for the old trend to end before buying again.
         for s, sig in signals.items():
@@ -112,7 +134,7 @@ class Engine:
 
         if self.state == "liquidating":
             open_orders = self.store.run("SELECT 1 FROM orders WHERE status='open'")
-            if not positions and not open_orders:
+            if set(positions) <= unsellable and not open_orders:
                 self.store.set("state", "paused")
             return warnings
 
